@@ -42,34 +42,19 @@ var strFuncs = map[string]LGFunction{
 
 func strByte(L *LState) int {
 	str := L.CheckString(1)
-	start := L.OptInt(2, 1) - 1
-	end := L.OptInt(3, -1)
 	l := len(str)
-	if start < 0 {
-		start = l + start + 1
-	}
-	if end < 0 {
-		end = l + end + 1
-	}
-
-	if L.GetTop() == 2 {
-		if start < 0 || start >= l {
-			return 0
-		}
-		L.Push(LNumber(str[start]))
-		return 1
-	}
-
-	start = intMax(start, 0)
+	start := strPos(L.OptInt(2, 1), l)
+	end := strPos(L.OptInt(3, start), l)
+	start = intMax(start, 1)
 	end = intMin(end, l)
-	if end < 0 || end <= start || start >= l {
+	if start > end {
 		return 0
 	}
 
-	for i := start; i < end; i++ {
+	for i := start - 1; i < end; i++ {
 		L.Push(LNumber(str[i]))
 	}
-	return end - start
+	return end - start + 1
 }
 
 func strChar(L *LState) int {
@@ -90,18 +75,10 @@ func strDump(L *LState) int {
 func strFind(L *LState) int {
 	str := L.CheckString(1)
 	pattern := L.CheckString(2)
-	if len(pattern) == 0 {
-		L.Push(LNumber(1))
-		L.Push(LNumber(0))
-		return 2
-	}
-	init := luaIndex2StringIndex(str, L.OptInt(3, 1), true)
-	plain := false
-	if L.GetTop() == 4 {
-		plain = LVAsBool(L.Get(4))
-	}
+	init := strInit(str, L.OptInt(3, 1))
+	plain := LVAsBool(L.Get(4))
 
-	if plain {
+	if plain || len(pattern) == 0 {
 		pos := strings.Index(str[init:], pattern)
 		if pos < 0 {
 			L.Push(LNil)
@@ -353,15 +330,7 @@ func strLower(L *LState) int {
 func strMatch(L *LState) int {
 	str := L.CheckString(1)
 	pattern := L.CheckString(2)
-	offset := L.OptInt(3, 1)
-	l := len(str)
-	if offset < 0 {
-		offset = l + offset + 1
-	}
-	offset--
-	if offset < 0 {
-		offset = 0
-	}
+	offset := strInit(str, L.OptInt(3, 1))
 
 	mds, err := pm.Find(pattern, unsafeFastStringToReadOnlyBytes(str), offset, 1)
 	if err != nil {
@@ -369,7 +338,7 @@ func strMatch(L *LState) int {
 	}
 	if len(mds) == 0 {
 		L.Push(LNil)
-		return 0
+		return 1
 	}
 	md := mds[0]
 	nsubs := md.CaptureLength() / 2
@@ -413,13 +382,13 @@ func strReverse(L *LState) int {
 
 func strSub(L *LState) int {
 	str := L.CheckString(1)
-	start := luaIndex2StringIndex(str, L.CheckInt(2), true)
-	end := luaIndex2StringIndex(str, L.OptInt(3, -1), false)
 	l := len(str)
-	if start >= l || end < start {
+	start := intMax(strPos(L.CheckInt(2), l), 1)
+	end := intMin(strPos(L.OptInt(3, -1), l), l)
+	if start > end {
 		L.Push(emptyLString)
 	} else {
-		L.Push(LString(str[start:end]))
+		L.Push(LString(str[start-1 : end]))
 	}
 	return 1
 }
@@ -430,19 +399,17 @@ func strUpper(L *LState) int {
 	return 1
 }
 
-func luaIndex2StringIndex(str string, i int, start bool) int {
-	if start && i != 0 {
-		i -= 1
+// strPos is Lua 5.1's reading of a position in a string of length l: counted from 1, a negative
+// one from the end, and 0 for one before the start. It may lie past the end.
+func strPos(pos, l int) int {
+	if pos < 0 {
+		pos += l + 1
 	}
-	l := len(str)
-	if i < 0 {
-		i = l + i + 1
-	}
-	i = intMax(0, i)
-	if !start && i > l {
-		i = l
-	}
-	return i
+	return intMax(pos, 0)
 }
 
-//
+// strInit is the index at which find and match start for their init argument: any position
+// before the string is its start and any past it its end, where only an empty match remains.
+func strInit(str string, init int) int {
+	return intMin(intMax(strPos(init, len(str))-1, 0), len(str))
+}
