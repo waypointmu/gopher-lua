@@ -2,6 +2,7 @@ package lua
 
 import (
 	"sort"
+	"strings"
 )
 
 func OpenTable(L *LState) int {
@@ -49,6 +50,33 @@ func tableRemove(L *LState) int {
 	return 1
 }
 
+// How much table.concat does between two looks at the context.
+const (
+	concatCheckPieces = 256
+	concatCheckBytes  = 64 << 10
+)
+
+// checkContext raises an error if the context is done. The VM asks the context once per
+// instruction, which a long loop in a Go function never reaches, so such a loop calls this.
+// A coroutine's context is derived from its creator's, and asking it does not reach a context
+// that counts or measures when asked, so the main thread's is asked as well.
+func (ls *LState) checkContext() {
+	threads := []*LState{ls}
+	if main := ls.G.MainThread; main != ls {
+		threads = append(threads, main)
+	}
+	for _, th := range threads {
+		if th.ctx == nil {
+			continue
+		}
+		select {
+		case <-th.ctx.Done():
+			ls.RaiseError("%s", th.ctx.Err().Error())
+		default:
+		}
+	}
+}
+
 func tableConcat(L *LState) int {
 	tbl := L.CheckTable(1)
 	sep := LString(L.OptString(2, ""))
@@ -66,19 +94,25 @@ func tableConcat(L *LState) int {
 		L.Push(emptyLString)
 		return 1
 	}
-	//TODO should flushing?
-	retbottom := L.GetTop()
+	// The pieces are gathered in Go, not on the Lua stack, whose size limits how many there
+	// can be. The buffer grows as it goes, so a limit on memory sees the result being built.
+	var buf strings.Builder
+	pieces, checked := 0, 0
 	for ; i <= j; i++ {
 		v := tbl.RawGetInt(i)
 		if !LVCanConvToString(v) {
 			L.RaiseError("invalid value (%s) at index %d in table for concat", v.Type().String(), i)
 		}
-		L.Push(v)
+		buf.WriteString(LVAsString(v))
 		if i != j {
-			L.Push(sep)
+			buf.WriteString(string(sep))
+		}
+		if pieces++; pieces >= concatCheckPieces || buf.Len()-checked >= concatCheckBytes {
+			L.checkContext()
+			pieces, checked = 0, buf.Len()
 		}
 	}
-	L.Push(stringConcat(L, L.GetTop()-retbottom, L.reg.Top()-1))
+	L.Push(LString(buf.String()))
 	return 1
 }
 
