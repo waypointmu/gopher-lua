@@ -57,7 +57,7 @@ func (c *askedContext) Err() error {
 }
 
 // A long table.concat asks the context as it goes, so a budget or a cancel stops it part way,
-// also in a coroutine, whose own context is only derived from the state's.
+// also in a coroutine.
 func TestTableConcatAsksTheContext(t *testing.T) {
 	for _, tc := range []struct{ name, call string }{
 		{"main", `table.concat(t)`},

@@ -2187,6 +2187,7 @@ func (ls *LState) Resume(th *LState, fn *LFunction, args ...LValue) (ResumeState
 	}
 	th.Parent = ls
 	ls.G.CurrentThread = th
+	th.followContext(ls)
 	if !isstarted {
 		cf := th.stack.Last()
 		th.currentFrame = cf
@@ -2271,7 +2272,10 @@ func (ls *LState) SetMx(mx int) {
 }
 
 // SetContext set a context ctx to this LState. The provided ctx must be non-nil.
+// A coroutine made by coroutine.create or wrap otherwise runs under the context of the thread
+// that resumes it; after this call it keeps ctx.
 func (ls *LState) SetContext(ctx context.Context) {
+	ls.followsResumer = false
 	ls.mainLoop = mainLoopWithContext
 	ls.ctx = ctx
 }
@@ -2284,6 +2288,7 @@ func (ls *LState) Context() context.Context {
 // RemoveContext removes the context associated with this LState and returns this context.
 func (ls *LState) RemoveContext() context.Context {
 	oldctx := ls.ctx
+	ls.followsResumer = false
 	ls.mainLoop = mainLoop
 	ls.ctx = nil
 	return oldctx

@@ -58,22 +58,14 @@ const (
 
 // checkContext raises an error if the context is done. The VM asks the context once per
 // instruction, which a long loop in a Go function never reaches, so such a loop calls this.
-// A coroutine's context is derived from its creator's, and asking it does not reach a context
-// that counts or measures when asked, so the main thread's is asked as well.
 func (ls *LState) checkContext() {
-	threads := []*LState{ls}
-	if main := ls.G.MainThread; main != ls {
-		threads = append(threads, main)
+	if ls.ctx == nil {
+		return
 	}
-	for _, th := range threads {
-		if th.ctx == nil {
-			continue
-		}
-		select {
-		case <-th.ctx.Done():
-			ls.RaiseError("%s", th.ctx.Err().Error())
-		default:
-		}
+	select {
+	case <-ls.ctx.Done():
+		ls.RaiseError("%s", ls.ctx.Err().Error())
+	default:
 	}
 }
 

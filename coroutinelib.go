@@ -18,7 +18,12 @@ var coFuncs = map[string]LGFunction{
 
 func coCreate(L *LState) int {
 	fn := L.CheckFunction(1)
-	newthread, _ := L.NewThread()
+	// Not NewThread, whose context derives from L's at this moment: a coroutine's work belongs
+	// to whoever resumes it, which may be a later call under another context (followContext).
+	newthread := newLState(L.Options)
+	newthread.G = L.G
+	newthread.Env = L.Env
+	newthread.followsResumer = true
 	base := 0
 	newthread.stack.Push(callFrame{
 		Fn:         fn,
@@ -33,6 +38,21 @@ func coCreate(L *LState) int {
 	})
 	L.Push(newthread)
 	return 1
+}
+
+// followContext puts a coroutine that follows its resumer under the context of from, which is
+// about to resume it. The VM asks that context itself once per instruction, so one that counts
+// or measures when asked covers the coroutine as it does from.
+func (th *LState) followContext(from *LState) {
+	if !th.followsResumer {
+		return
+	}
+	th.ctx = from.ctx
+	if th.ctx != nil {
+		th.mainLoop = mainLoopWithContext
+	} else {
+		th.mainLoop = mainLoop
+	}
 }
 
 func coYield(L *LState) int {
@@ -63,6 +83,7 @@ func coResume(L *LState) int {
 	}
 	th.Parent = L
 	L.G.CurrentThread = th
+	th.followContext(L)
 	if !th.isStarted() {
 		cf := th.stack.Last()
 		th.currentFrame = cf

@@ -33,6 +33,7 @@ func (ls *LState) ResetThread() bool {
 		ls.ctxCancelFn()
 	}
 	ls.ctx, ls.ctxCancelFn = nil, nil
+	ls.followsResumer = false
 	ls.mainLoop = mainLoop
 	return true
 }
