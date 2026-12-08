@@ -533,3 +533,124 @@ function test()
   assert(y == 5, "y = (f() and 1) or y")
 end
 test()
+
+-- multiple assignment: every expression is evaluated before any target is assigned
+do
+  local function eq(got, ...)
+    local want = {...}
+    for i = 1, select('#', ...) do
+      assert(got[i] == want[i], "value " .. i .. ": " .. tostring(got[i]) .. " ~= " .. tostring(want[i]))
+    end
+  end
+  local function id(...) return ... end
+
+  local a, b = 1, 2
+  a, b = b, a
+  eq({a, b}, 2, 1)
+  a, b = 1, 2
+  a, b = a + b, a
+  eq({a, b}, 3, 1)
+  a, b = 1, 2
+  a, b = {a}, a
+  eq({a[1], b}, 1, 1)
+  a, b = 1, 2
+  a, b = id(9), a
+  eq({a, b}, 9, 1)
+  a, b = 1, 2
+  a, b = (id(9)), a
+  eq({a, b}, 9, 1)
+  a, b = 1, 2
+  a, b = a > b or b, a
+  eq({a, b}, 2, 1)
+
+  local c, d, e = 1, 2, 3
+  c, d, e = e, c, d
+  eq({c, d, e}, 3, 1, 2)
+  c, d, e = e, d, c
+  eq({c, d, e}, 2, 1, 3)
+
+  -- fewer and more values than targets
+  c, d, e = 1, 2, 3
+  c, d, e = d, c
+  eq({c, d, e}, 2, 1, nil)
+  c, d = 1, 2
+  c, d = d, c, c
+  eq({c, d}, 2, 1)
+  local seen
+  c = 1
+  c = 2, id((function() seen = c end)())
+  eq({c, seen}, 2, 1)
+  c, d, e = 1, 2, 3
+  c, d, e = e, id(c, d)
+  eq({c, d, e}, 3, 1, 2)
+  local function va(...)
+    local x, y, z = 1, 2, 3
+    x, y, z = z, ...
+    eq({x, y, z}, 3, 4, 5)
+  end
+  va(4, 5)
+
+  -- a value is read before a later expression's call changes it
+  local x = 0
+  local function set() x = 7 return 1 end
+  local t = {}
+  local y
+  t[1], y = x, set()
+  eq({t[1], y, x}, 0, 1, 7)
+
+  -- upvalues and globals
+  local u, v = 1, 2
+  ;(function()
+    u, v = v, u
+    eq({u, v}, 2, 1)
+  end)()
+  _G.g1, _G.g2 = 1, 2
+  g1, g2 = g2, g1
+  eq({g1, g2}, 2, 1)
+  local l = 3
+  g1, l, u = l, u, g1
+  eq({g1, l, u}, 3, 2, 2)
+  g1, g2 = nil, nil
+
+  -- table fields
+  t = {10, 20}
+  local i, j = 1, 2
+  t[i], t[j] = t[j], t[i]
+  eq({t[1], t[2]}, 20, 10)
+  t = {}
+  i = 1
+  i, t[i] = i + 1, 20
+  eq({i, t[1], t[2]}, 2, 20, nil)
+  local n = 1
+  t[1], n = n, 2
+  eq({t[1], n}, 1, 2)
+  n = 1
+  n, t[1] = 2, n
+  eq({n, t[1]}, 2, 1)
+  local orig = {}
+  t = orig
+  t[1], t = 5, nil
+  eq({orig[1], t}, 5, nil)
+  orig = {}
+  t = orig
+  t.k, t, n = 6, 7, 8
+  eq({orig.k, t, n}, 6, 7, 8)
+
+  -- a call or vararg stored into the last parameter or a local below others
+  local function p1(q) q = (id(q)) return q end
+  eq({p1(5)}, 5)
+  local function p2(q) local r = 10; q = (id(1)) return q, r end
+  eq({p2(0)}, 1, 10)
+  local function p3(s, q) local r = 10; q, s = id(q), 7 return q, s, r end
+  eq({p3(1, 2)}, 2, 7, 10)
+  local function v1(...)
+    local q, r, s = 1, 2, 3
+    q = (...)
+    eq({q, r, s}, 4, 2, 3)
+    r = (...)
+    eq({q, r, s}, 4, 4, 3)
+    s = (...)
+    eq({q, r, s}, 4, 4, 4)
+  end
+  v1(4, 5)
+end

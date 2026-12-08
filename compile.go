@@ -689,7 +689,7 @@ func compileStmt(context *funcContext, stmt ast.Stmt, isLastStmt bool) { // {{{
 func compileAssignStmtLeft(context *funcContext, stmt *ast.AssignStmt) (int, []*assigncontext) { // {{{
 	reg := context.RegTop()
 	acs := make([]*assigncontext, 0, len(stmt.Lhs))
-	for _, lhs := range stmt.Lhs {
+	for i, lhs := range stmt.Lhs {
 		switch st := lhs.(type) {
 		case *ast.IdentExpr:
 			identtype := getIdentRefType(context, context, st)
@@ -705,7 +705,14 @@ func compileAssignStmtLeft(context *funcContext, stmt *ast.AssignStmt) (int, []*
 			acs = append(acs, &assigncontext{ec, 0, 0, false, false})
 		case *ast.AttrGetExpr:
 			ac := &assigncontext{&expcontext{ecTable, regNotDefined, 0}, 0, 0, false, false}
-			compileExprWithKMVPropagation(context, st.Object, &reg, &ac.ec.reg)
+			if isAssignedLocal(context, st.Object, stmt.Lhs[i+1:]) {
+				// Targets are stored last to first, so this local is overwritten before the
+				// table is indexed (t[1], t = 5, nil). Index a copy of it.
+				ac.ec.reg = reg
+				reg += compileExpr(context, reg, st.Object, ecnone(0))
+			} else {
+				compileExprWithKMVPropagation(context, st.Object, &reg, &ac.ec.reg)
+			}
 			ac.keyrk = reg
 			reg += compileExpr(context, reg, st.Key, ecnone(0))
 			if _, ok := st.Key.(*ast.StringExpr); ok {
@@ -720,10 +727,28 @@ func compileAssignStmtLeft(context *funcContext, stmt *ast.AssignStmt) (int, []*
 	return reg, acs
 } // }}}
 
+// isAssignedLocal reports whether expr is a local that one of targets assigns to.
+func isAssignedLocal(context *funcContext, expr ast.Expr, targets []ast.Expr) bool { // {{{
+	ident, ok := expr.(*ast.IdentExpr)
+	if !ok || getIdentRefType(context, context, ident) != ecLocal {
+		return false
+	}
+	for _, target := range targets {
+		if t, ok := target.(*ast.IdentExpr); ok && t.Value == ident.Value {
+			return true
+		}
+	}
+	return false
+} // }}}
+
 func compileAssignStmtRight(context *funcContext, stmt *ast.AssignStmt, reg int, acs []*assigncontext) (int, []*assigncontext) { // {{{
 	lennames := len(stmt.Lhs)
 	lenexprs := len(stmt.Rhs)
 	namesassigned := 0
+	// Lua evaluates every expression before it assigns any target. Only with one target and
+	// one expression may the expression write straight into a local, or a table store read
+	// its value straight from one; otherwise each value gets its own temporary register.
+	direct := lennames == 1 && lenexprs == 1
 
 	for namesassigned < lennames {
 		ac := acs[namesassigned]
@@ -752,9 +777,15 @@ func compileAssignStmtRight(context *funcContext, stmt *ast.AssignStmt, reg int,
 			expr = stmt.Rhs[namesassigned]
 		}
 		idx := reg
-		reginc := compileExpr(context, reg, expr, ec)
+		valuectx := ec
+		if !direct {
+			valuectx = ecnone(0)
+		}
+		reginc := compileExpr(context, reg, expr, valuectx)
 		if ec.ctype == ecTable {
-			if _, ok := expr.(*ast.LogicalOpExpr); !ok {
+			_, islogical := expr.(*ast.LogicalOpExpr)
+			// a MOVE reads a local, which may change before the store; a constant cannot
+			if !islogical && (direct || opGetOpCode(context.Code.Last()) != OP_MOVE) {
 				context.Code.PropagateKMV(context.RegTop(), &ac.valuerk, &reg, reginc)
 			} else {
 				ac.valuerk = idx
@@ -1186,11 +1217,17 @@ func compileExpr(context *funcContext, reg int, expr ast.Expr, ec *expcontext) i
 			raiseCompileError(context, sline(ex), "cannot use '...' outside a vararg function")
 		}
 		context.Proto.IsVarArg &= ^VarArgNeedsArg
-		code.AddABC(OP_VARARG, sreg, 2+ec.varargopt, 0, sline(ex))
-		if context.RegTop() > (sreg+2+ec.varargopt) || ec.varargopt < -1 {
+		// OP_VARARG leaves the stack top just past what it copied, clearing the registers
+		// above, so it writes to the free register and never straight into an existing local.
+		code.AddABC(OP_VARARG, reg, 2+ec.varargopt, 0, sline(ex))
+		if shouldmove(ec, reg) {
+			code.AddABC(OP_MOVE, ec.reg, reg, 0, sline(ex))
+			return sused
+		}
+		if context.RegTop() > (reg+2+ec.varargopt) || ec.varargopt < -1 {
 			return 0
 		}
-		return (sreg + 1 + ec.varargopt) - reg
+		return 1 + ec.varargopt
 	case *ast.AttrGetExpr:
 		a := sreg
 		b := reg
@@ -1684,10 +1721,6 @@ func compileLogicalOpExprAux(context *funcContext, reg int, expr ast.Expr, ec *e
 
 func compileFuncCallExpr(context *funcContext, reg int, expr *ast.FuncCallExpr, ec *expcontext) int { // {{{
 	funcreg := reg
-	if ec.ctype == ecLocal && ec.reg == (int(context.Proto.NumParameters)-1) {
-		funcreg = ec.reg
-		reg = ec.reg
-	}
 	argc := len(expr.Args)
 	islastvararg := false
 	name := "(anonymous)"
