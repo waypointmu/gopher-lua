@@ -1762,7 +1762,10 @@ func compileFuncCallExpr(context *funcContext, reg int, expr *ast.FuncCallExpr, 
 		context.Code.AddABC(OP_MOVE, ec.reg, funcreg, 0, sline(expr))
 		return 1
 	}
-	if context.RegTop() > (funcreg+2+ec.varargopt) || ec.varargopt < -1 {
+	// The registers the results take, which the caller advances by. That holds below RegTop too: a
+	// generic for declares its three registers before compiling its expressions, and returning 0
+	// there let the next operand overwrite the result (`for x in (f() .. "a"):gmatch(".")`).
+	if ec.varargopt < -1 {
 		return 0
 	}
 	return ec.varargopt + 1
